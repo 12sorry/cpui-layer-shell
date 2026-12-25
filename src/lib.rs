@@ -163,6 +163,26 @@ pub struct OutputInfo {
     pub scale_factor: f64,
 }
 
+/// Physical key press received while the layer surface holds Wayland keyboard focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyPressEvent {
+    /// XKB keycode (`raw_evdev + 8`).
+    pub keycode: u32,
+    /// Layout-resolved XKB keysym for the pressed key.
+    pub keysym: u32,
+    /// Group-0 level-0 (unshifted Latin/base layout) XKB keysym, falling back to `keysym`.
+    pub base_keysym: u32,
+    /// Whether Shift is currently held.
+    pub shift: bool,
+    /// Whether Control is currently held.
+    pub ctrl: bool,
+    /// Whether Alt is currently held.
+    pub alt: bool,
+}
+
+/// Callback invoked on raw Wayland `wl_keyboard` key presses.
+pub type KeyPressCallback = Arc<dyn Fn(KeyPressEvent) + Send + Sync>;
+
 /// Physical key release received while the layer surface holds Wayland keyboard focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyReleaseEvent {
@@ -209,6 +229,8 @@ pub struct LayerShellOptions {
     /// Exit the event loop when the compositor sends `zwlr_layer_surface_v1::closed`.
     /// Set to `false` for daemon overlays that stay alive while unmapped.
     pub exit_on_close: bool,
+    /// Optional callback invoked on physical key presses while the surface holds keyboard focus.
+    pub on_key_press: Option<KeyPressCallback>,
     /// Optional callback invoked on physical key releases while the surface holds keyboard focus.
     pub on_key_release: Option<KeyReleaseCallback>,
     /// CPUI color theme.
@@ -232,6 +254,7 @@ impl fmt::Debug for LayerShellOptions {
             .field("transparent", &self.transparent)
             .field("start_hidden", &self.start_hidden)
             .field("exit_on_close", &self.exit_on_close)
+            .field("has_on_key_press", &self.on_key_press.is_some())
             .field("has_on_key_release", &self.on_key_release.is_some())
             .field("theme", &self.theme)
             .field("has_fonts", &self.fonts.is_some())
@@ -272,6 +295,7 @@ impl Default for LayerShellOptions {
             transparent: false,
             start_hidden: false,
             exit_on_close: true,
+            on_key_press: None,
             on_key_release: None,
             theme: Theme::dark(),
             fonts: None,
@@ -592,6 +616,7 @@ mod tests {
         let opts = LayerShellOptions::default();
         assert!(!opts.start_hidden);
         assert!(opts.exit_on_close);
+        assert!(opts.on_key_press.is_none());
         assert!(opts.on_key_release.is_none());
         assert_eq!(opts.surface_config().anchor, anchor);
         assert_eq!(opts.surface_config().layer, Layer::Overlay);

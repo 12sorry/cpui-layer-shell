@@ -48,8 +48,9 @@ use xkbcommon::xkb::{self, Keycode, Keysym};
 
 use crate::shm::{MAX_SLOTS, Slot};
 use crate::{
-    Anchor, Command, Error, KeyReleaseCallback, KeyReleaseEvent, KeyboardInteractivity, Layer,
-    LayerShellHandle, LayerShellOptions, OutputInfo, SurfaceConfig, WakeQueue,
+    Anchor, Command, Error, KeyPressCallback, KeyPressEvent, KeyReleaseCallback, KeyReleaseEvent,
+    KeyboardInteractivity, Layer, LayerShellHandle, LayerShellOptions, OutputInfo, SurfaceConfig,
+    WakeQueue,
 };
 
 const BTN_LEFT: u32 = 0x110;
@@ -432,6 +433,7 @@ struct State {
     namespace: String,
     transparent: bool,
     exit_on_close: bool,
+    on_key_press: Option<KeyPressCallback>,
     on_key_release: Option<KeyReleaseCallback>,
     queue: Arc<WakeQueue>,
     format: wl_shm::Format,
@@ -931,6 +933,7 @@ pub(super) fn run<A: App>(
         namespace: options.namespace,
         transparent: options.transparent,
         exit_on_close: options.exit_on_close,
+        on_key_press: options.on_key_press,
         on_key_release: options.on_key_release,
         queue: Arc::clone(&queue),
         format,
@@ -1723,6 +1726,34 @@ impl Dispatch<WlKeyboard, ()> for State {
                 wl_keyboard::KeyState::Pressed => {
                     state.last_input_serial = Some(serial);
                     state.push_xkb_key(key);
+                    if let Some(cb) = &state.on_key_press {
+                        let keycode = key + 8;
+                        let keysym = state
+                            .xkb
+                            .state
+                            .as_ref()
+                            .map_or(0, |s| s.key_get_one_sym(Keycode::new(keycode)).raw());
+                        let base_keysym = state
+                            .xkb
+                            .keymap
+                            .as_ref()
+                            .and_then(|km| {
+                                km.key_get_syms_by_level(Keycode::new(keycode), 0, 0)
+                                    .first()
+                                    .copied()
+                            })
+                            .map_or(keysym, |s| s.raw());
+                        let (shift, ctrl, alt) = state.xkb.mods();
+                        cb(KeyPressEvent {
+                            keycode,
+                            keysym,
+                            base_keysym,
+                            shift,
+                            ctrl,
+                            alt,
+                        });
+                        state.needs_redraw = true;
+                    }
                     if state.repeat_rate > 0 && state.xkb.key_repeats(key) {
                         let delay = Duration::from_millis(state.repeat_delay_ms.max(0) as u64);
                         state.held_key = Some(HeldKey {

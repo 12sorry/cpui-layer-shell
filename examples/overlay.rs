@@ -169,6 +169,7 @@ fn main() -> Result<(), cpui_layer_shell::Error> {
         transparent: false,
         start_hidden: auto_lifecycle_test,
         exit_on_close: !auto_lifecycle_test,
+        on_key_press: None,
         on_key_release: None,
         theme: tuff_mono_theme(),
         fonts: Some(fonts),
