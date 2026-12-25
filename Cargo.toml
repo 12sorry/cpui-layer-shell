@@ -1,0 +1,39 @@
+[package]
+name = "cpui-layer-shell"
+description = "Native Wayland wlr-layer-shell-unstable-v1 host for CPUI"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/12sorry/cpui-layer-shell"
+authors = ["12sorry"]
+keywords = ["cpui", "wayland", "layer-shell", "overlay", "gui"]
+categories = ["gui"]
+
+[dependencies]
+cpui = "0.4.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+memmap2 = "0.9"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", default-features = false, features = ["client", "unstable", "staging"] }
+wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }
+xkbcommon = "0.9"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "warn"
+private_intra_doc_links = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+missing_safety_doc = "warn"
+undocumented_unsafe_blocks = "warn"
+doc_markdown = "warn"
