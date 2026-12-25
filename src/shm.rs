@@ -132,15 +132,26 @@ impl Slot {
         let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst, total) };
         let rows = height.min(self.height as usize);
         let cols = width.min(self.width as usize);
+        // `Xrgb8888` ignores the high X byte per Wayland spec, so skip the per-pixel alpha mask.
+        let needs_alpha_mask = opaque && self.format != wl_shm::Format::Xrgb8888;
+        if !needs_alpha_mask {
+            if cols == width && dst_stride == width {
+                let len = rows * width;
+                dst_slice[..len].copy_from_slice(&pixels[..len]);
+            } else {
+                for y in 0..rows {
+                    let src_row = &pixels[y * width..y * width + cols];
+                    let dst_row = &mut dst_slice[y * dst_stride..y * dst_stride + cols];
+                    dst_row.copy_from_slice(src_row);
+                }
+            }
+            return;
+        }
         for y in 0..rows {
             let src_row = &pixels[y * width..y * width + cols];
             let dst_row = &mut dst_slice[y * dst_stride..y * dst_stride + cols];
-            if opaque {
-                for (d, &s) in dst_row.iter_mut().zip(src_row.iter()) {
-                    *d = s | 0xff00_0000;
-                }
-            } else {
-                dst_row.copy_from_slice(src_row);
+            for (d, &s) in dst_row.iter_mut().zip(src_row.iter()) {
+                *d = s | 0xff00_0000;
             }
         }
     }
@@ -165,5 +176,70 @@ mod tests {
         assert_eq!(row_stride(461), Some(2048));
         assert_eq!(row_stride(1366), Some(5632));
         assert_eq!(row_stride(u32::MAX), None);
+    }
+
+    #[test]
+    fn write_pixels_copies_xrgb_and_masks_opaque_argb() {
+        fn copy_test(
+            dst: &mut [u32],
+            dst_stride: usize,
+            pixels: &[u32],
+            width: usize,
+            height: usize,
+            opaque: bool,
+            format: wayland_client::protocol::wl_shm::Format,
+        ) {
+            let needs_alpha_mask =
+                opaque && format != wayland_client::protocol::wl_shm::Format::Xrgb8888;
+            if !needs_alpha_mask {
+                if dst_stride == width {
+                    let len = height * width;
+                    dst[..len].copy_from_slice(&pixels[..len]);
+                } else {
+                    for y in 0..height {
+                        dst[y * dst_stride..y * dst_stride + width]
+                            .copy_from_slice(&pixels[y * width..y * width + width]);
+                    }
+                }
+            } else {
+                for y in 0..height {
+                    for (d, &s) in dst[y * dst_stride..y * dst_stride + width]
+                        .iter_mut()
+                        .zip(&pixels[y * width..y * width + width])
+                    {
+                        *d = s | 0xff00_0000;
+                    }
+                }
+            }
+        }
+
+        let src = [0x0011_2233u32, 0x1244_5566, 0x0077_8899, 0x00aa_bbcc];
+        let mut dst = [0u32; 8];
+        copy_test(
+            &mut dst,
+            4,
+            &src,
+            2,
+            2,
+            true,
+            wayland_client::protocol::wl_shm::Format::Xrgb8888,
+        );
+        assert_eq!(&dst[..2], &src[..2]);
+        assert_eq!(&dst[4..6], &src[2..4]);
+
+        let mut dst_argb = [0u32; 4];
+        copy_test(
+            &mut dst_argb,
+            2,
+            &src,
+            2,
+            2,
+            true,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+        );
+        assert_eq!(
+            dst_argb,
+            [0xff11_2233, 0xff44_5566, 0xff77_8899, 0xffaa_bbcc]
+        );
     }
 }

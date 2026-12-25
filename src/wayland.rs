@@ -371,18 +371,14 @@ struct ActiveSurface {
     viewport: Option<WpViewport>,
     fractional_scale: Option<WpFractionalScaleV1>,
     configured: bool,
+    first_frame: bool,
     logical_width: u32,
     logical_height: u32,
     scale: f32,
-    slots: Vec<Slot>,
-    target: Option<Offscreen>,
-    target_key: (u32, u32, u32),
 }
 
 impl ActiveSurface {
     fn destroy(mut self) {
-        self.slots.clear();
-        self.target = None;
         if let Some(fs) = self.fractional_scale.take() {
             fs.destroy();
         }
@@ -460,6 +456,10 @@ struct State {
     cursor_shape_mgr: Option<WpCursorShapeManagerV1>,
     data_device_mgr: Option<WlDataDeviceManager>,
     active: Option<ActiveSurface>,
+    // Retained across hide/show so reopening reuses `FontSystem`, glyph caches, and `wl_shm` pools.
+    cached_slots: Vec<Slot>,
+    cached_target: Option<Offscreen>,
+    cached_target_key: (u32, u32, u32),
     should_quit: bool,
     needs_redraw: bool,
     pointer_pos: Option<(f32, f32)>,
@@ -540,12 +540,10 @@ impl State {
             viewport,
             fractional_scale,
             configured: false,
+            first_frame: true,
             logical_width: self.config.width.max(1),
             logical_height: self.config.height.max(1),
             scale: init_scale,
-            slots: Vec::with_capacity(2),
-            target: None,
-            target_key: (0, 0, 0),
         });
         self.queue.set_visible(true);
         self.needs_redraw = true;
@@ -960,6 +958,9 @@ pub(super) fn run<A: App>(
         cursor_shape_mgr,
         data_device_mgr,
         active: None,
+        cached_slots: Vec::with_capacity(2),
+        cached_target: None,
+        cached_target_key: (0, 0, 0),
         should_quit: false,
         needs_redraw: false,
         pointer_pos: None,
@@ -1031,18 +1032,26 @@ pub(super) fn run<A: App>(
                 active.logical_height,
                 active.scale_key(),
             );
-            if active.target.is_none() || active.target_key != key {
-                active.target = Some(make_offscreen(
+            if state.cached_target.is_none() || state.cached_target_key != key {
+                state.cached_target = Some(make_offscreen(
                     active.logical_width,
                     active.logical_height,
                     active.scale,
                     state.transparent,
                     state.fonts.as_ref(),
                 )?);
-                active.target_key = key;
+                state.cached_target_key = key;
+            } else if active.first_frame
+                && let Some(target) = state.cached_target.as_mut()
+            {
+                // Newly opened `wl_surface` needs a full frame even if pixels match the prior show.
+                target.invalidate();
             }
 
-            let target = active.target.as_mut().expect("target initialized above");
+            let target = state
+                .cached_target
+                .as_mut()
+                .expect("target initialized above");
             let out = state.ctx.frame(target, &mut app);
             if out.quit || out.close_window {
                 state.should_quit = true;
@@ -1053,22 +1062,23 @@ pub(super) fn run<A: App>(
                 continue;
             }
 
-            let snap = active
-                .target
+            let snap = state
+                .cached_target
                 .as_ref()
                 .expect("target initialized above")
                 .snapshot();
             let needs_commit = snap.width > 0
                 && snap.height > 0
                 && (out.drawn
-                    || !active
-                        .slots
+                    || active.first_frame
+                    || !state
+                        .cached_slots
                         .iter()
                         .any(|s| s.fits(snap.width, snap.height, state.format)));
             if needs_commit {
                 let (pw, ph) = (snap.width, snap.height);
                 let slot_idx = ActiveSurface::pick_slot_in(
-                    &mut active.slots,
+                    &mut state.cached_slots,
                     &globals.shm,
                     &qh,
                     pw,
@@ -1076,7 +1086,7 @@ pub(super) fn run<A: App>(
                     state.format,
                 );
                 if let Some(slot_idx) = slot_idx {
-                    let slot = &mut active.slots[slot_idx];
+                    let slot = &mut state.cached_slots[slot_idx];
                     slot.write_pixels(&snap.pixels, pw as usize, ph as usize, !state.transparent);
                     slot.busy.store(true, Ordering::Release);
                     active.wl_surface.attach(Some(&slot.buffer), 0, 0);
@@ -1096,6 +1106,7 @@ pub(super) fn run<A: App>(
                         active.wl_surface.damage(0, 0, i32::MAX, i32::MAX);
                     }
                     active.wl_surface.commit();
+                    active.first_frame = false;
                     let _ = globals.connection.flush();
                 }
             }
@@ -1175,6 +1186,8 @@ pub(super) fn run<A: App>(
     }
 
     state.close_surface(&globals.connection);
+    state.cached_slots.clear();
+    state.cached_target = None;
     if let Some(source) = state.data_source.take() {
         source.destroy();
     }
